@@ -93,6 +93,9 @@ namespace globals
 
     inline int lightMergeMaxLights = 12;
 
+    // also merge vanilla / other mod lights by color, not just ReLight lights
+    inline bool mergeNonRelightLights = true;
+
     inline float lightMergeSeekingDistance = 188;
 
     inline float lightMergeDistance = 130;
@@ -103,9 +106,9 @@ namespace globals
 
     inline float fMaxZDiffToMerge = 28.70f;
 
-    inline float lightFadePerMerge = 0.3f;   
+    // each extra merged light adds this fraction of the previous light's fade bonus (diminishing returns)
+    inline float lightMergeDecay = 0.6f;
 
-    inline float lightRadiusPerMerge = 0.2f; 
 
     inline float lightFadeMax = 2.0f;    // maximum total fade multiplier
     inline float lightRadiusMax = 2.0f;  // maximum total radius multiplier
@@ -134,13 +137,6 @@ namespace globals
     };
 
     inline std::unordered_set<RE::FormID> baseFormsWithAttachedLights{};
-
-
-    inline std::mutex refsWithAttachedLightsMutex{};
-    inline std::unordered_set<RE::FormID> refsWithAttachedLights{};
-
-    inline std::mutex mergedRefsMutex{};
-    inline std::unordered_set<RE::FormID> mergedRefs{};
 
     inline std::vector<std::string> enableByEditorID = {};
 

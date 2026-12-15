@@ -3,6 +3,7 @@
 #include "config.h"
 #include "LightAttachmentHooks.h"
 #include "forms.h"
+#include "LightMerger.h"
 
 #include <ClibUtil/EditorID.hpp>
 #include <chrono>
@@ -408,7 +409,7 @@ bool LightManager::processByFilePath(RE::TESObjectREFR* a_this,  std::string mes
 			return false;
 		}
 
-		LightManager::fillPendingMerges(a_this, cloneLight, cfgs[0], a_root, true);
+		LightMerger::Defer(a_this, cloneLight, cfgs[0], a_root);
 	}
 
 	// multi lights cant cleanly merge so just attach right now
@@ -441,19 +442,6 @@ bool LightManager::processByFilePath(RE::TESObjectREFR* a_this,  std::string mes
 void LightManager::reinitializeLightsWithinRange(RE::PlayerCharacter* player) {
 
 	logger::debug("reinitializing lights within range");
-
-	// clear this lights list that has merged lights placed into it so tehey can get lights attached again.
-	
-	{
-		std::scoped_lock lock(globals::refsWithAttachedLightsMutex);
-		globals::refsWithAttachedLights.clear();
-	}
-
-	{
-		std::scoped_lock lock(globals::mergedRefsMutex);
-		globals::mergedRefs.clear();
-	}
-	
 	
 	RE::TES::GetSingleton()->ForEachReferenceInRange(player, 15000, [](RE::TESObjectREFR* ref) {
 
@@ -550,12 +538,6 @@ void LightManager::reinitializeLightsWithinRange(RE::PlayerCharacter* player) {
 			}
 		}
 	});
-	
-		std::scoped_lock refsLock(globals::refsWithAttachedLightsMutex);
-		{ globals::refsWithAttachedLights.clear(); }
-	
-		std::scoped_lock mergedLock(globals::mergedRefsMutex);
-		{ globals::mergedRefs.clear(); }
 }
 
 void LightManager::ReinitializeEnchantmentLights(RE::Actor* player)
@@ -637,304 +619,7 @@ void LightManager::ReinitializeEnchantmentLights(RE::Actor* player)
 	}
 }
 
-//used to merge a light with same ref base object within a set distance to help prevent flickering. 
-//we have to push this to be finalized later because ray casting (used to stop meriging through walls) isent ready until later
-void LightManager::fillPendingMerges(
-	RE::TESObjectREFR* refA,
-	RE::NiPointLight* light,
-	const LightConfig& cfg,
-	RE::NiNode* refA_root,
-	bool useMeshPath)
-{
-	if (!refA || !light) return;
-
-	// attach light to mesh
-	LightManager::attachLightUsingAttachPath(
-		cfg,
-		refA_root,
-		light,
-		refA->GetFormID());
-
-	PendingMerge p;
-
-	p.winningConfig = cfg;
-
-	p.light = RE::NiPointer<RE::NiPointLight>(light);
-
-	p.refA = refA->GetHandle();
-
-	p.refARoot = refA_root;
-
-	int potentialMergeCount = 0;
-
-	// mabye come back and set this to correct mesh path instead
-	p.refALightName = cfg.menuName;
-
-	bool increasedMergeDistance = false;
-
-	RE::TES::GetSingleton()->ForEachReferenceInRange(
-		refA,
-		globals::lightMergeSeekingDistance,
-		[&](RE::TESObjectREFR* otherRef) {
-
-			if (!otherRef || otherRef == refA || otherRef->IsDisabled())
-				return RE::BSContainer::ForEachResult::kContinue;
-
-			if (potentialMergeCount >= globals::lightMergeMaxLights)
-				return RE::BSContainer::ForEachResult::kStop;
-
-			const RE::FormID refBFormID = otherRef->GetFormID();
-
-			{
-				std::lock_guard lock(globals::mergedRefsMutex);
-
-				if (globals::mergedRefs.count(refBFormID) > 0)
-					return RE::BSContainer::ForEachResult::kContinue;
-			}
-
-			{
-				std::lock_guard lock(globals::refsWithAttachedLightsMutex);
-
-				if (globals::refsWithAttachedLights.count(refBFormID) > 0)
-					return RE::BSContainer::ForEachResult::kContinue;
-			}
-
-			const auto base = otherRef->GetBaseObject();
-
-			if (!base)
-				return RE::BSContainer::ForEachResult::kContinue;
-
-		const auto model = base->As<RE::TESModel>();
-
-			if (!model)
-				return RE::BSContainer::ForEachResult::kContinue;
-
-		const auto cell = otherRef->GetParentCell();
-
-			if (!cell) {
-				logger::warn(
-					"no cell cant determine if should use exterior or interior configs");
-
-				return RE::BSContainer::ForEachResult::kContinue;
-			}
-
-		const bool isInterior = cell->IsInteriorCell();
-
-			LightConfig otherRefCfg;
-
-			if (useMeshPath) {
-
-				std::string otherRefName =
-					extractMeshName(model->GetModel());
-
-				toLower(otherRefName);
-
-				// priority grab bc we do partial searches which can bring up false positive matches
-				std::string otherRefNameMatch =
-					std::string(findPriorityMatch(otherRefName));
-
-				if (otherRefNameMatch.empty())
-					return RE::BSContainer::ForEachResult::kContinue;
-
-				if (forms::isExclude(otherRefName, otherRef))
-					return RE::BSContainer::ForEachResult::kContinue;
-
-				auto cfgs =
-					findConfigsForMeshPath(otherRefNameMatch, isInterior);
-
-				if (cfgs.empty()) {
-					logger::warn(
-						"no cfgs found for refB {:08X} with meshPath {} during merge",
-						refBFormID,
-						otherRefName);
-
-					return RE::BSContainer::ForEachResult::kContinue;
-				}
-
-				otherRefCfg = cfgs[0];
-
-			}
-
-			//use base object 
-			else {
-
-				const auto baseFormID = base->GetFormID();
-
-				auto* baseCfgs =
-					LightData::findConfigsByFormID(
-						baseFormID,
-						isInterior,
-						true);
-
-				if (!baseCfgs || baseCfgs->empty()) {
-					return RE::BSContainer::ForEachResult::kContinue;
-				}
-
-				otherRefCfg = baseCfgs->front();
-			}
-
-		const	uint32_t refAflags = cfg.flags;
-
-		const	uint32_t otherRefFlags = otherRefCfg.flags;
-
-			if (!increasedMergeDistance &&
-				(LightData::HasRelightFlag(
-					refAflags,
-					RELIGHT_FLAGS::kIncreasedMergeDistance) ||
-					LightData::HasRelightFlag(
-						otherRefFlags,
-						RELIGHT_FLAGS::kIncreasedMergeDistance))) {
-
-				increasedMergeDistance = true;
-
-				logger::debug("increased distance used");
-			}
-
-			const	bool looseMatch =
-				LightData::ShouldMergeByFlags(
-					refAflags,
-					otherRefFlags);
-
-			if (looseMatch) {
-
-				// the final result of a merged light should reflect
-				// a shadow light if 1 of the mergies was a shadow light
-				if (!cfg.shadowLight && otherRefCfg.shadowLight) {
-
-					p.winningConfig = otherRefCfg;
-				}
-
-				// If both are shadow lights, larger radius wins
-				else if (cfg.shadowLight && otherRefCfg.shadowLight) {
-
-					if (otherRefCfg.radius > cfg.radius) {
-						p.winningConfig = otherRefCfg;
-					}
-				}
-
-				float zDistanceToUse =
-					increasedMergeDistance
-					? globals::fMaxZDiffToMergeIncreased
-					: globals::fMaxZDiffToMerge;
-
-				auto distanceToUse =
-					p.winningConfig.shadowLight
-					? globals::shadowLightMergeDistance
-					: globals::lightMergeDistance;
-
-				auto posA = refA->GetPosition();
-				auto posB = otherRef->GetPosition();
-
-				float dx = posA.x - posB.x;
-				float dy = posA.y - posB.y;
-				float dz = posA.z - posB.z;
-
-				float distance =
-					std::sqrt(
-						dx * dx +
-						dy * dy +
-						dz * dz);
-
-				// no increased merge distance flag among mergies
-				if (!increasedMergeDistance) {
-
-					if (distance > distanceToUse) {
-						return RE::BSContainer::ForEachResult::kContinue;
-					}
-				}
-
-				float zDiff =
-					std::abs(
-						refA->GetPosition().z -
-						otherRef->GetPosition().z);
-
-				if (zDiff > zDistanceToUse) {
-
-					logger::debug(
-						"refA {:08X} and refB {:08X} z distance {} too great, skipping merge for light {} ",
-						refA->GetFormID(),
-						refBFormID,
-						zDiff,
-						p.refALightName,
-						useMeshPath ? "meshPath" : "baseID");
-
-					return RE::BSContainer::ForEachResult::kContinue;
-				}
-
-				p.candidateHandles.push_back(
-					otherRef->GetHandle());
-
-				logger::debug(
-					"refA {:08X} and refB {:08X} selected to merge. distance apart = {}",
-					refA->GetFormID(),
-					refBFormID,
-					distance);
-
-				potentialMergeCount++;
-			}
-
-			return RE::BSContainer::ForEachResult::kContinue;
-		});
-
-	// no merges so just attach now
-	if (p.candidateHandles.empty()) {
-
-		logger::debug(
-			"ref {:08X} has no merge candidates, attaching light",
-			refA->GetFormID());
-
-		LightData::setNiPointLightDataFromCfg(
-			p.light.get(),
-			p.winningConfig,
-			refA->GetScale());
-
-		p.light->name = "RL" + p.refALightName;
-
-		LightManager::attachNiPointLightToShadowSceneNode(
-			p.light.get(),
-			p.winningConfig,
-			refA);
-
-		if (globals::enableDebugLightBulbs)
-			AttachDebugMarker(
-				refA_root,
-				p.light.get());
-
-		// light flicker prevention blocks newly spawned torch and candle
-		// lights from activators. this should help
-		LightData::InvalidateTriLightCacheForActivator(refA);
-
-		return;
-	}
-
-	for (const RE::ObjectRefHandle handle : p.candidateHandles) {
-
-		const auto ref = handle.get();
-
-		if (ref) {
-
-			std::lock_guard lock(
-				globals::mergedRefsMutex);
-
-			globals::mergedRefs.insert(
-				ref.get()->GetFormID());
-		}
-	}
-
-	// register for finalization in update hook otherwise we cant ray cast
-	// to stop lights from merging through walls its too early in loading stage
-	p.registeredAt =
-		std::chrono::steady_clock::now();
-
-	{
-		std::lock_guard lock(
-			LightManager::pendingMergesMutex);
-
-		LightManager::pendingMerges.push_back(p);
-	}
-}
-
-void LightManager::finalizeMerge(PendingMerge& p, const std::vector<RE::ObjectRefHandle>& validMerges) {
+void LightManager::finalizeMerge(PendingMerge& p, const std::vector<RE::NiPoint3>& otherPositions) {
 
 	const auto light = p.light.get(); 
 
@@ -952,52 +637,24 @@ void LightManager::finalizeMerge(PendingMerge& p, const std::vector<RE::ObjectRe
 	 }
 
 	 // no merges so just attach as is
-	 if (validMerges.empty()) {
+	 if (otherPositions.empty()) {
 		 LightManager::attachNiPointLightToShadowSceneNode(p.light.get(), p.winningConfig, refA.get());
 		 return;
 	 }
 
-		 // build positions array: refA first, then all merged refs
+		 // light world positions: this light first, then every light merged into it.
+		 // these are the actual flame / attach points, not the refs origins
 		 std::vector<RE::NiPoint3> positions;
+		 positions.reserve(otherPositions.size() + 1);
 
-		 positions.push_back(refA->GetPosition());
-		 for (const RE::ObjectRefHandle refHandle : validMerges) {
+		 positions.push_back(p.light->world.translate);
+		 positions.insert(positions.end(), otherPositions.begin(), otherPositions.end());
 
-			 auto otherRef = refHandle.get(); 
+		 const int mergeCount = static_cast<int>(positions.size());  // includes this light
 
-			 if (!otherRef) continue; 
-			 positions.push_back(otherRef->GetPosition());
-		 }
-
-		 const int mergeCount = static_cast<int>(positions.size());  // includes refA
-
-		 // increasing brightness or radius on meshes close to each other like fxfirewithemberslgos x fxfirewithembers light 
-		 // makes it difficult to configure those cases for users so we dont increase if distance is small
-		 bool increaseBrightness = false;
-
-		 for (size_t i = 1; i < positions.size(); i++) {
-			 if (positions[0].GetDistance(positions[i]) > 25.0f) {
-				 increaseBrightness = true;
-				 break;
-			 }
-		 }
 
 		// bool isFire = p.winningConfig.flags & static_cast<uint32_t>(LIGHT_FLAGS::kFire); 
 
-		 //merge count 3 because pending merges includes ref a and we dont want to increase brightness for merges of only 2 light sources
-		 if (increaseBrightness&& mergeCount >= 3) {
-			 float fadeMultiplier = 1.0f + globals::lightFadePerMerge * static_cast<float>(mergeCount - 2);
-			 float radiusMultiplier = 1.0f + globals::lightRadiusPerMerge * static_cast<float>(mergeCount - 2);
-
-
-			 // clamp to max
-			 fadeMultiplier = std::min(fadeMultiplier, globals::lightFadeMax);
-			 radiusMultiplier = std::min(radiusMultiplier, globals::lightRadiusMax);
-
-			 p.light->fade *= fadeMultiplier;
-			 p.light->radius *= radiusMultiplier;
-
-		 }
 
 		 RE::NiPoint3 worldMid{};
 		 float sumX = 0, sumY = 0;
@@ -1005,6 +662,37 @@ void LightManager::finalizeMerge(PendingMerge& p, const std::vector<RE::ObjectRe
 		 worldMid.x = sumX / positions.size();
 		 worldMid.y = sumY / positions.size();
 		 worldMid.z = positions[0].z;
+		 // how far the outermost merged light is from the new merged position
+		 float spread = 0.0f;
+		 for (const auto& pos : positions) {
+			 spread = std::max(spread, worldMid.GetDistance(pos));
+		 }
+
+		 // near duplicate meshes stacked on each other (fxfirewithembers + its lgo variant) get no boost,
+		 // otherwise those cases are hard for users to configure
+		 if (spread > 25.0f) {
+
+			 // fade: diminishing bonus. the first merge adds the most, every next merge adds
+			 // lightMergeDecay times the previous bonus. approaches lightFadeMax, never passes it.
+			 const float r = std::clamp(globals::lightMergeDecay, 0.0f, 0.99f);
+			 const float fadeMultiplier =
+				 1.0f + (globals::lightFadeMax - 1.0f) * (1.0f - std::pow(r, static_cast<float>(mergeCount - 1)));
+
+			 p.light->fade *= fadeMultiplier;
+
+			 // radius: the light moved to the median, so add back the distance to the outermost member
+			 // so it still reaches as far past it as before. capped by lightRadiusMax.
+			 // only x and y are the radius, z holds the spot light fov and must not be scaled
+			 const float baseRadius = p.light->radius.x;
+			 const float newRadius = std::min(baseRadius + spread, baseRadius * globals::lightRadiusMax);
+
+			 p.light->radius.x = newRadius;
+			 p.light->radius.y = newRadius;
+
+			 logger::debug("[LightMerge] {} lights, spread {:.1f}, fade x{:.2f}, radius {:.1f} -> {:.1f}",
+				  mergeCount, spread, fadeMultiplier, baseRadius, newRadius);
+		 }
+
 
 		 // iterate toward  median
 		 for (int iter = 0; iter < 20; iter++) {
@@ -1024,8 +712,6 @@ void LightManager::finalizeMerge(PendingMerge& p, const std::vector<RE::ObjectRe
 			 worldMid.y = numY / denom;
 		 }
 
-		float originalLocalZ = p.light->local.translate.z;
-
 		 auto* parent = p.light->parent; 
 
 		 if (!parent) {
@@ -1033,31 +719,14 @@ void LightManager::finalizeMerge(PendingMerge& p, const std::vector<RE::ObjectRe
 			 return; 
 		 }
 
+		 // worldMid.z is already this light's own world height, so no local z offset gets added back
 		 RE::NiTransform invTransform = parent->world.Invert();
 		 RE::NiPoint3 localMid = invTransform * worldMid;
-		 localMid.z += originalLocalZ;
-
-		 auto refAFormID = refA->GetFormID();
-		 std::string mergedRefsHex;
-
-		 for (const auto& refHandle : validMerges) {
-			 auto otherRef = refHandle.get();
-			 if (!otherRef) continue;
-			 char buf[16];
-			 sprintf_s(buf, "%08X", otherRef->GetFormID());
-			 if (!mergedRefsHex.empty()) mergedRefsHex += ", ";
-			 mergedRefsHex += buf;
-		 }
 
 		 logger::debug(
-			 "[LightMerge:BEFORE] '{}' merging {} refs\n"
-			 "  refA {:08X} merged with refs [{}]\n"
-			 "  originalLocalZ {}\n"
+			 "[LightMerge:BEFORE] '{}' on ref {:08X} merging {} lights\n"
 			 "  local.translate {}",
-			 p.light->name.c_str(), mergeCount,
-			 refAFormID,
-			 mergedRefsHex,
-			 originalLocalZ,
+			 p.light->name.c_str(), refA->GetFormID(), mergeCount,
 			 p.light->local.translate
 		 );
 
@@ -1070,22 +739,18 @@ void LightManager::finalizeMerge(PendingMerge& p, const std::vector<RE::ObjectRe
 			 updateData.time = 0.0f;
 			 updateData.flags = RE::NiUpdateData::Flag::kDirty;
 			 parent->UpdateTransformAndBounds(updateData);
-		 
 
-			 logger::debug(
-				 "[LightMerge:AFTER] '{}' merged {} refs\n"
-				 "  refA {:08X} merged with refs [{}]\n"
-				 "  radius {}\n"
-				 "  fade {}\n"
-				 "  local.translate {}",
-				 p.light->name.c_str(),
-				 mergeCount,
-				 refAFormID,
-				 mergedRefsHex,
-				 p.light->radius,
-				 p.light->fade,
-				 p.light->local.translate
-			 );
+
+		logger::debug(
+			 "[LightMerge:AFTER] '{}' on ref {:08X} merged {} lights\n"
+			 "  radius {}\n"
+			 "  fade {}\n"
+			 "  local.translate {}",
+			 p.light->name.c_str(), refA->GetFormID(), mergeCount,
+			 p.light->radius,
+			 p.light->fade,
+			 p.light->local.translate
+		);
 
 	 LightManager::attachNiPointLightToShadowSceneNode(p.light.get(), p.winningConfig, refA.get());
 

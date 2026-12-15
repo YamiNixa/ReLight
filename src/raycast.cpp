@@ -46,12 +46,18 @@ namespace raycast {
 
 		auto* cell = player->GetParentCell();
 		if (!cell) return false;
-		auto* world = cell->GetbhkWorld();
+		return HasAnythingBetween(cell->GetbhkWorld(), start, end);
+	}
+
+	// use the world of the cell the lights are in. during loading the player can still be
+	// parented to the previous cell, so the player's world can be the wrong one
+	bool HasAnythingBetween(RE::bhkWorld* world, RE::NiPoint3 start, RE::NiPoint3 end)
+	{
 		if (!world) return false;
 
-		bool hitLow = TESRayHitStatic(world, start + RE::NiPoint3(0, 0, 35.0f), end + RE::NiPoint3(0, 0, 35.0f));
-		bool hitMid = TESRayHitStatic(world, start + RE::NiPoint3(0, 0, 70.0f), end + RE::NiPoint3(0, 0, 70.0f));
-		bool hitHigh = TESRayHitStatic(world, start + RE::NiPoint3(0, 0, 105.0f), end + RE::NiPoint3(0, 0, 105.0f));
+		bool hitLow = TESRayHitStatic(world, start + RE::NiPoint3(0, 0, 0.0f), end + RE::NiPoint3(0, 0, 0.0f));
+		bool hitMid = TESRayHitStatic(world, start + RE::NiPoint3(0, 0, 35.0f), end + RE::NiPoint3(0, 0, 35.0f));
+		bool hitHigh = TESRayHitStatic(world, start + RE::NiPoint3(0, 0, 70.0f), end + RE::NiPoint3(0, 0, 70.0f));
 
 		logger::debug("Ray results: low {} mid {} high {}", hitLow, hitMid, hitHigh);
 		return hitLow && hitMid && hitHigh;

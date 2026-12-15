@@ -36,10 +36,7 @@ void __stdcall RenderLightMergeMenu() {
 
         ImGuiMCP::SameLine();
 
-        ImGuiMCP::Text("(This only works with relight lights that use relight flags)");
-
         ImGuiMCP::Spacing();
-
 
         ImGuiMCP::ImVec2 avail = ImGuiMCP::GetContentRegionAvail();
 
@@ -70,6 +67,13 @@ void __stdcall RenderLightMergeMenu() {
             ImGuiMCP::EndTooltip();
         }
 
+        if (ImGuiMCP::Checkbox("Merge Vanilla / Other Mod Lights", &globals::mergeNonRelightLights)) {
+        }
+
+        if (ImGuiMCP::IsItemHovered()) {
+            ImGuiMCP::SetTooltip("When off, only ReLight lights are merged with each other.\nVanilla and other mods' lights are left untouched.\nTakes effect on the next cell load.");
+        }
+
         ImGuiMCP::SliderInt("Max lights to merge", &globals::lightMergeMaxLights, 0, 25);
 
         if (ImGuiMCP::IsItemHovered()) {
@@ -87,15 +91,15 @@ void __stdcall RenderLightMergeMenu() {
         if (ImGuiMCP::IsItemHovered()) {
             ImGuiMCP::SetTooltip("Used for configs with the IncreasedMergeDistance flag");
         }
+
+        ImGuiMCP::NextColumn();
+        ImGuiMCP::PushItemWidth(colWidth);
+
         ImGuiMCP::SliderFloat("Merge distance shadow light", &globals::shadowLightMergeDistance, 0, 300);
 
         if (ImGuiMCP::IsItemHovered()) {
             ImGuiMCP::SetTooltip("Don't turn this down its for fire meshes stacked on top of each other");
         }
-
-        ImGuiMCP::NextColumn();
-        ImGuiMCP::PushItemWidth(colWidth);
-
 
         ImGuiMCP::SliderFloat("Z distance allowed to merge", &globals::fMaxZDiffToMerge, 0, 300);
 
@@ -109,21 +113,17 @@ void __stdcall RenderLightMergeMenu() {
             ImGuiMCP::SetTooltip("For configs with the IncreasedMergeDistance flag");
         }
 
-        ImGuiMCP::SliderFloat("Fade Boost per Merge", &globals::lightFadePerMerge, 0.0f, 1.0f);
+        ImGuiMCP::SliderFloat("Fade Boost Falloff", &globals::lightMergeDecay, 0.1f, 0.95f);
         if (ImGuiMCP::IsItemHovered())
-            ImGuiMCP::SetTooltip("Increase in fade per additional merged light.");
-
-        ImGuiMCP::SliderFloat("Radius Boost per Merge", &globals::lightRadiusPerMerge, 0.0f, 1.0f);
-        if (ImGuiMCP::IsItemHovered())
-            ImGuiMCP::SetTooltip("Increase in radius per additional merged light.");
+            ImGuiMCP::SetTooltip("Each extra merged light adds this fraction of the previous light's fade bonus.\nLower = most of the boost comes from the first few merges.\nHigher = bonus keeps growing with bigger groups.");
 
         ImGuiMCP::SliderFloat("Max Fade Multiplier", &globals::lightFadeMax, 1.0f, 5.0f);
         if (ImGuiMCP::IsItemHovered())
-            ImGuiMCP::SetTooltip("Max fade mult after merging.");
+            ImGuiMCP::SetTooltip("Fade multiplier that large merged groups approach but never pass.");
 
         ImGuiMCP::SliderFloat("Max Radius Multiplier", &globals::lightRadiusMax, 1.0f, 5.0f);
         if (ImGuiMCP::IsItemHovered())
-            ImGuiMCP::SetTooltip("Max radius mult after merging.");
+            ImGuiMCP::SetTooltip("Merged radius grows by how spread out the lights are.\nThis caps it at this multiple of the original radius.");
 
         ImGuiMCP::PopItemWidth();
     }

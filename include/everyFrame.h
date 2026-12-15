@@ -1253,145 +1253,6 @@ static void updateLights(T& lights, float delta, bool shadowLights, RE::NiPoint3
 	}
 }
 
-//TODO:: Redo whatever the fuck this is 
-inline void handlePendingMerges() {
-
-	constexpr int maxPerFrame = 2;
-	int processedThisFrame = 0;
-
-    std::lock_guard lock(LightManager::pendingMergesMutex);
-    if (LightManager::pendingMerges.empty()) return;
-
-    auto now = std::chrono::steady_clock::now();
-
-    std::vector<RE::ObjectRefHandle> reprocessQueue{};
-
-    LightManager::pendingMerges.erase(
-        std::remove_if(LightManager::pendingMerges.begin(), LightManager::pendingMerges.end(),
-            [&](LightManager::PendingMerge& entry) {
-
-				// dont wanmt to hold up the hook
-				if (processedThisFrame >= maxPerFrame)
-					return false;
-
-                auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - entry.registeredAt).count();
-                if (elapsed < 250) return false;
-
-                auto refA = entry.refA.get();
-                if (!refA) return true;
-
-                std::vector<RE::ObjectRefHandle> validCandidates;
-
-                for (const auto& handle : entry.candidateHandles) {
-                    auto refB = handle.get();
-                    if (!refB) continue;
-
-                    // ray cast to ensure no walls in between
-                    if (raycast::HasAnythingBetween(refA.get()->GetPosition(), refB.get()->GetPosition())) {
-                        reprocessQueue.emplace_back(handle);
-                        continue;
-                    }
-              
-                    validCandidates.push_back(handle);
-                }
-				processedThisFrame++;
-                LightManager::finalizeMerge(entry, validCandidates);
-                return true;
-            }),
-        LightManager::pendingMerges.end());
-
-    while (!reprocessQueue.empty() && processedThisFrame < maxPerFrame) {
-
-        auto retryRefAHandle = reprocessQueue.front();
-        reprocessQueue.erase(reprocessQueue.begin());
-
-        auto retryRefA = retryRefAHandle.get();
-        if (!retryRefA) continue;
-
-        std::vector<RE::ObjectRefHandle> nextQueue;
-        std::vector<RE::ObjectRefHandle> mergeGroup;
-
-        for (const auto& handle : reprocessQueue) {
-
-            auto otherRef = handle.get();
-            if (!otherRef) continue;;
-          
-            if (raycast::HasAnythingBetween(retryRefA.get()->GetPosition(), otherRef.get()->GetPosition())) {
-                nextQueue.emplace_back(handle);
-            }
-            else {
-                mergeGroup.emplace_back(handle);
-            }
-        }
-
-        auto root = retryRefA->Get3D();
-        if (!root) { reprocessQueue = std::move(nextQueue); continue; }
-
-        auto rootNode = root->AsNode();
-        if (!rootNode) { reprocessQueue = std::move(nextQueue); continue; }
-
-        auto base = retryRefA->GetBaseObject();
-        auto model = base ? base->As<RE::TESModel>() : nullptr;
-        if (!model) { reprocessQueue = std::move(nextQueue); continue; }
-
-        std::string meshName = extractMeshName(model->GetModel());
-        std::string match = std::string(findPriorityMatch(meshName));
-        if (match.empty()) { reprocessQueue = std::move(nextQueue); continue; }
-
-        auto cell = retryRefA->GetParentCell();
-        if (!cell) { reprocessQueue = std::move(nextQueue); continue; }
-
-        auto cfgs = findConfigsForMeshPath(match, cell->IsInteriorCell());
-
-		if (cfgs.empty()) {
-			logger::warn("Dropping ref {:08X} no configs found", retryRefA->GetFormID());
-			// keep all other refs for retry
-			nextQueue.insert(nextQueue.end(), mergeGroup.begin(), mergeGroup.end());
-			reprocessQueue = std::move(nextQueue);
-			continue;
-		}
-
-		const auto allowLightMerge = cfgs[0].shadowLight ? globals::enableShadowLightMerging : globals::enableLightMerging;
-		
-		const auto isMutliLightConfig = cfgs.size() > 1;
-  
-		if (!isMutliLightConfig &&
-			allowLightMerge &&
-			!LightData::HasRelightFlag(cfgs[0].flags, RELIGHT_FLAGS::kNoMerging)) {
-            auto cloneLight = LightManager::cloneNiPointLight(LightData::masterNiPointLight.light.get());
-            if (!cloneLight) { reprocessQueue = std::move(nextQueue); continue; }
-
-            logger::debug("RE processing ref {:08X} with light {}", retryRefA->GetFormID(), match);
-
-            LightManager::attachLightUsingAttachPath(cfgs[0], rootNode, cloneLight, retryRefA->GetFormID());
-
-            LightManager::PendingMerge p;
-            p.refA = retryRefAHandle;
-            p.refARoot = rootNode;
-            p.candidateHandles = mergeGroup;
-            p.light = RE::NiPointer<RE::NiPointLight>(cloneLight);
-            p.refALightName = match;
-            p.winningConfig = cfgs[0]; 
-			processedThisFrame++;
-            LightManager::finalizeMerge(p, mergeGroup);
-        }
-     
-        else {
-            bool debugMarkerAttached = false; 
-
-            for (const auto& cfg : cfgs) {
-                LightManager::AttachLight(cfg, rootNode, retryRefA.get(), cfg.menuName, retryRefA->GetFormID(), debugMarkerAttached);
-            }
-
-			// This ref can't act as a merge source bc of flag or global or is multi light, so attach its normal light(s).
-		 // Keep the remaining refs queued so they can try to merge with each other.
-            nextQueue.insert(nextQueue.end(), mergeGroup.begin(), mergeGroup.end());
-        }
-
-        reprocessQueue = std::move(nextQueue);
-    }
-}
-
 inline bool OneSecondPassed(const std::chrono::steady_clock::time_point& timerStart)
 {
 
@@ -1404,11 +1265,18 @@ inline bool OneSecondPassed(const std::chrono::steady_clock::time_point& timerSt
 template <class T>
 static void DrawLightDebugSpheres(T& lights, RE::NiPoint3 playerPos, uint32_t configID)
 {
-
 	const int maxDistSq = globals::distanceForDrawDebugLines * globals::distanceForDrawDebugLines;
 
 	auto* api = DebugAPI_IMPL::DebugAPI::GetSingleton();
 	if (!api) return;
+
+	// white origin marker for the selected light (fixed size)
+	// DrawDebug merges any line whose endpoints are within 5 units of an existing line,
+	// so the marker uses only 8 segments per ring. With 8 segments the radius must stay above ~7.5
+	constexpr RE::NiColorA kOriginColor{ 1.0f, 1.0f, 1.0f, 1.0f };
+	constexpr float kOriginMarkerRadius = 15.0f;
+	constexpr int   kOriginSegments = 12;
+	constexpr float kTwoPi = 2.0f * std::numbers::pi_v<float>;
 
 	for (auto& light : lights) {
 		if (!light || !light->light) continue;
@@ -1428,6 +1296,24 @@ static void DrawLightDebugSpheres(T& lights, RE::NiPoint3 playerPos, uint32_t co
 		api->DrawCircle(worldPos, radius, RE::NiPoint3(0.0f, 0.0f, 0.0f), 1); // XY
 		api->DrawCircle(worldPos, radius, RE::NiPoint3(RE::NI_HALF_PI, 0.0f, 0.0f), 1); // XZ
 		api->DrawCircle(worldPos, radius, RE::NiPoint3(0.0f, RE::NI_HALF_PI, 0.0f), 1); // YZ
+
+		// small low-poly white sphere at the light origin
+		for (int plane = 0; plane < 3; ++plane) {
+			auto ringPoint = [&](int i) {
+				float a = kTwoPi * static_cast<float>(i) / kOriginSegments;
+				float c = std::cos(a) * kOriginMarkerRadius;
+				float s = std::sin(a) * kOriginMarkerRadius;
+				switch (plane) {
+				case 0:  return worldPos + RE::NiPoint3(c, s, 0.0f); // XY
+				case 1:  return worldPos + RE::NiPoint3(c, 0.0f, s); // XZ
+				default: return worldPos + RE::NiPoint3(0.0f, c, s); // YZ
+				}
+				};
+
+			for (int i = 0; i < kOriginSegments; ++i) {
+				api->DrawLineForMS(ringPoint(i), ringPoint(i + 1), 1, kOriginColor, 1.0f);
+			}
+		}
 	}
 }
 

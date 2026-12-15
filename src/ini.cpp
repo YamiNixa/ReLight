@@ -64,6 +64,16 @@ namespace ini {
 			continue;
 		}
 
+		// real INI section headers, e.g. [Refs Excluded Using in Game Menu]
+		if (line.front() == '[' && line.back() == ']')
+		{
+			if (line == "[Refs Excluded Using in Game Menu]")
+				section = refid;   // entries under this header are excluded refs
+
+			// never parse a header line as data
+			continue;
+		}
+
 		switch (section)
 		{
 		case lightEdid:
@@ -299,6 +309,12 @@ namespace ini {
 			continue;
 		}
 
+		if (key == "merge non relight lights") {
+			globals::mergeNonRelightLights = value == "true";
+			logger::info("merge Non Relight Lights = {}", globals::mergeNonRelightLights);
+			continue;
+		}
+
 		if (key == "enabledebugbulbs") {
 			globals::enableDebugLightBulbs = value == "true";
 			logger::info("enableDebugLightBulbs = {}", globals::enableDebugLightBulbs);
@@ -369,13 +385,13 @@ namespace ini {
 			continue;
 		}
 
-		if (key == "light fade increase per merge") {
-			globals::lightFadePerMerge = std::stof(value);
+		// replaced by "light merge decay", ignore old ini lines
+		if (key == "light fade increase per merge" || key == "light radius increase per merge") {
 			continue;
 		}
 
-		if (key == "light radius increase per merge") {
-			globals::lightRadiusPerMerge = std::stof(value);
+		if (key == "light merge decay") {
+			globals::lightMergeDecay = std::stof(value);
 			continue;
 		}
 
@@ -546,14 +562,14 @@ namespace ini {
 	outFile << "loggingLevel=" << globals::loggingLevel << "\n";
 	outFile << "\n; Light merge settings\n\n";
 	outFile << "enableLightMerging=" << (globals::enableLightMerging ? "true" : "false") << "\n";
+	outFile << "merge Non Relight Lights=" << (globals::mergeNonRelightLights ? "true" : "false") << "\n";
 	outFile << "light merge distance=" << globals::lightMergeDistance << "\n";
 	outFile << "enableShadowLightMerging=" << (globals::enableShadowLightMerging ? "true" : "false") << "\n";
 	outFile << "shadow light merge distance=" << globals::shadowLightMergeDistance << "\n";
 	outFile << "light merge distance increased=" << globals::lightMergeSeekingDistance << "\n";
 	outFile << "max z diff to merge=" << globals::fMaxZDiffToMerge << "\n";
 	outFile << "max z diff to merge increased=" << globals::fMaxZDiffToMergeIncreased << "\n";
-	outFile << "light fade increase per merge=" << globals::lightFadePerMerge << "\n";
-	outFile << "light radius increase per merge=" << globals::lightRadiusPerMerge << "\n";
+	outFile << "light merge decay=" << globals::lightMergeDecay << "\n";
 	outFile << "light fade max=" << globals::lightFadeMax << "\n";
 	outFile << "light radius max=" << globals::lightRadiusMax << "\n";
 	outFile << "light merge max lights=" << globals::lightMergeMaxLights << "\n\n";
@@ -872,6 +888,6 @@ namespace ini {
 	 }
 
 	 globals::excludedRefFormIDs.erase(ref->GetFormID());
- }
+  }
 
 }
