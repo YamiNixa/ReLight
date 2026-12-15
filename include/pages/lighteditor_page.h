@@ -31,6 +31,8 @@ inline auto plusIcon = FontAwesome::UnicodeToUtf8(0xf055);
 
 inline auto flagIcon = FontAwesome::UnicodeToUtf8(0xf024);
 
+inline auto eyeIcon = FontAwesome::UnicodeToUtf8(0xf06e);
+
 
 struct LightGroupData
 {
@@ -1418,6 +1420,14 @@ inline void RenderRelightFlags(uint32_t& flags)
                 RELIGHT_FLAGS::kLinear,
                 "Applies linear lighting flag, must refresh light for changes to take effect"
             );
+
+
+            FlagCheckbox(
+                "BleedFix",
+                flags,
+                RELIGHT_FLAGS::kBleedFix,
+                "Point Lights wont bleed through solid objects must refresh light for changes to take effect"
+            );
         }
 
         ImGuiMCP::End();
@@ -1604,6 +1614,14 @@ inline void RenderTESLightFlags(std::uint32_t& flags)
                 flags,
                 static_cast<uint32_t>(TES_LIGHT_FLAGS_EXT::kLinear),
                 "Applies Linear Lighting flag ."
+            );
+
+
+            FlagCheckbox(
+                "Bleed Fix",
+                flags,
+                static_cast<uint32_t>(TES_LIGHT_FLAGS_EXT::kBleedFix),
+                "Point Lights wont bleed through solid objects."
             );
         }
         ImGuiMCP::End();

@@ -186,6 +186,20 @@ inline void getObjectFadeMult() {
 	if (auto* setting = RE::GetINISetting("fLODFadeOutMultObjects:LOD")) {
 		if (setting->GetType() == RE::Setting::Type::kFloat) {
 			globals::fLODFadeOutMultObjects = setting->GetFloat() * 1000;
+
+			logger::info("LODFadeOutMultObjects = {}", globals::fLODFadeOutMultObjects);
+		}
+	}
+}
+
+//get users skyrim pref.ini setting this sets the distance for flickering lights to be included in flicker update
+inline void getFlickeringLightDistance()
+{
+	if (auto* setting = RE::GetINISetting("fFlickeringLightDistance:General")) {
+		if (setting->GetType() == RE::Setting::Type::kFloat) {
+			globals::fFlickeringLightDistance = setting->GetFloat();
+
+			logger::info("fFlickeringLightDistance = {}", globals::fFlickeringLightDistance);
 		}
 	}
 }
@@ -376,6 +390,8 @@ inline void UpdateRegionEmittance(RE::NiColor& a_color, RE::TESRegion* a_region)
 
 inline void SetBaseGameBrightness(float a_brightness)
 {
+	if (a_brightness == 1.0f) return; 
+	
 	const auto command = std::format("sg {:.2f}", a_brightness);
 	RE::Console::ExecuteCommand(command.c_str());
 }
