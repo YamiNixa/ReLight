@@ -72,6 +72,10 @@ set(ENABLE_SKYRIM_AE ON CACHE BOOL " " FORCE)
 set(ENABLE_SKYRIM_VR OFF CACHE BOOL " " FORCE)
 set(BUILD_TESTS OFF CACHE BOOL " " FORCE)
 
+# Pin CommonLibVR to the commit the Nov 2026 build used; ng HEAD moved to
+# CommonLib 20.x which breaks spdlog/QTR in this tree.
+execute_process(COMMAND git -C "$ENV{COMMONLIB_SSE_FOLDER}" checkout -q 7c27a75da3eb)
+execute_process(COMMAND git -C "$ENV{COMMONLIB_SSE_FOLDER}" submodule update --init --recursive -q)
 add_subdirectory("$ENV{COMMONLIB_SSE_FOLDER}" ${CMAKE_CURRENT_BINARY_DIR}/_deps/clib-build)
 get_target_property(COMMONLIB_SRC_DIR CommonLibSSE SOURCE_DIR)
 
