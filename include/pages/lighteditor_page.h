@@ -1328,14 +1328,14 @@ struct ActiveLightSelection {
 };
 
 inline ActiveLightSelection ResolveActiveSelection(
-    std::vector<RE::NiPointer<RE::BSLight>>& relightLights, int& relightSelectedIndex,
-    std::vector<RE::NiPointer<RE::BSLight>>& pluginLights, int& pluginSelectedIndex)
+    std::vector<RE::NiPointer<RE::BSLight>>& relights, int& relightSelectedIndex,
+    std::vector<RE::NiPointer<RE::BSLight>>& otherLights, int& pluginSelectedIndex)
 {
     if (relightSelectedIndex >= 0 && relightSelectedIndex < (int)relightLights.size())
-        return { &relightLights, &relightSelectedIndex };
+        return { &relights, &relightSelectedIndex };
 
     if (pluginSelectedIndex >= 0 && pluginSelectedIndex < (int)pluginLights.size())
-        return { &pluginLights, &pluginSelectedIndex };
+        return { &otherLights, &pluginSelectedIndex };
 
     return {};
 }
@@ -1374,21 +1374,13 @@ inline void RenderRelightFlags(uint32_t& flags)
             };
 
         FlagCheckbox("Candle", flags, RELIGHT_FLAGS::kCandle,
-            "Important for light flicker prevention. Also allows the light to merge with any other "
-            "light created from a relight json file which also has the Candle flag.");
+            "Important for light flicker prevention");
 
         FlagCheckbox("Chandelier", flags, RELIGHT_FLAGS::kChandelier,
             "Important for light flicker prevention.");
 
         FlagCheckbox("Fire", flags, RELIGHT_FLAGS::kFire,
-            "Important for light flicker prevention. Also allows the light to merge with any other "
-            "light created from a relight json file which also has the Fire flag.");
-
-        FlagCheckbox("Giant Campfire", flags, RELIGHT_FLAGS::kGiantCampfire,
-            "Allows merging with any other light created by a relight json config with the Fire flag (needed).");
-
-        FlagCheckbox("Other", flags, RELIGHT_FLAGS::kOther,
-            "Allows merging with any other light created by a relight json config with the Other flag.");
+            "Important for light flicker prevention.");
 
         FlagCheckbox("Increased Merge Distance", flags, RELIGHT_FLAGS::kIncreasedMergeDistance,
             "Grants a significantly larger merge distance to lights. Currently used for ruin candles.");
@@ -1423,14 +1415,6 @@ inline void RenderRelightFlags(uint32_t& flags)
                 flags,
                 RELIGHT_FLAGS::kLinear,
                 "Applies linear lighting flag, must refresh light for changes to take effect"
-            );
-
-
-            FlagCheckbox(
-                "BleedFix",
-                flags,
-                RELIGHT_FLAGS::kBleedFix,
-                "Point Lights wont bleed through solid objects must refresh light for changes to take effect"
             );
         }
 
@@ -1618,14 +1602,6 @@ inline void RenderTESLightFlags(std::uint32_t& flags)
                 flags,
                 static_cast<uint32_t>(TES_LIGHT_FLAGS_EXT::kLinear),
                 "Applies Linear Lighting flag ."
-            );
-
-
-            FlagCheckbox(
-                "Bleed Fix",
-                flags,
-                static_cast<uint32_t>(TES_LIGHT_FLAGS_EXT::kBleedFix),
-                "Point Lights wont bleed through solid objects."
             );
         }
         ImGuiMCP::End();
