@@ -1140,7 +1140,6 @@ static void updateLights(T& lights, float delta, bool shadowLights, RE::NiPoint3
 		if (!hasFlicker && !hasFadeController)
 			continue; // static light, no flicker/pulse/fade animation
 
-
 		const auto* ref = light->light->GetUserData();
 
 		//object reference scale 
@@ -1160,7 +1159,17 @@ static void updateLights(T& lights, float delta, bool shadowLights, RE::NiPoint3
 		if (hasFadeController) {
 			fadeMult = FadeState::GetValue(light->light.get(), config.fadeController, delta, config.randomAnimStart);
 		}
-		const float baseFade = config.startingFade * fadeMult * globals::brightnessModifier * scale;
+		const float mergeBoost = LightData::IsSpotOrHemiLight(config) ? 1.0f : light->light->local.rotate.entry[0][0];
+		const float baseFade = config.startingFade * fadeMult * globals::brightnessModifier * scale * mergeBoost;
+
+		// one-time debug: first 10 merged lights (local.rotate[0][0] > 1) so we can see the
+		// boost survives the engine's own update instead of being reset every frame
+		static std::size_t boostLogged = 0;
+		if (mergeBoost > 1.0f && boostLogged < 10) {
+			logger::debug("[LightMerge] boost {} local.rotate[0][0]={:.2f}",
+				light->light->name.c_str(), mergeBoost);
+			++boostLogged;
+		}
 
 		if (!hasFlicker) {
 			rt.fade = baseFade;

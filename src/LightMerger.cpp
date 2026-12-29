@@ -13,9 +13,6 @@ namespace {
     // diffuse channels within 3 of each other on the 0-255 scale
     constexpr float kColorTolerance = 3.0f / 255.0f;
 
-    // late lights merge once their cell has had no new lights for this long
-    constexpr auto kLateQuietPeriod = std::chrono::milliseconds(500);
-
     // if a cell never fires its loaded event, attach its lights unmerged after this long
     constexpr auto kFallbackTimeout = std::chrono::seconds(10);
 
@@ -28,7 +25,6 @@ namespace {
     struct CellBucket {
         std::vector<DeferredLight> lights;
         Clock::time_point firstQueued;
-        Clock::time_point lastQueued;
     };
 
     std::mutex g_mutex;
@@ -78,7 +74,7 @@ namespace {
 
         return true;
     }
-
+     
     // vanilla and other mod lights already in the scene that belong to refs in this cell
     void GatherForeignLights(RE::TESObjectCELL* cell, std::vector<Candidate>& out)
     {
@@ -110,10 +106,16 @@ namespace {
                 auto& lrt = pt->GetLightRuntimeData();
                 if (auto it = LightData::configIDToJsonCfg.find(lrt.unk138); it != LightData::configIDToJsonCfg.end()) {
                     if (LightData::HasRelightFlag(it->second.flags, RELIGHT_FLAGS::kNoMerging)) continue;
+                    if (LightData::IsSpotOrHemiLight(it->second)) continue;
                 }
 
                 auto* ref = FindOwnerRef(pt);
                 if (!IsMergeableForeignRef(ref) || ref->GetParentCell() != cell) continue;
+                
+                if (auto* ligh = ref->GetBaseObject()->As<RE::TESObjectLIGH>();
+                    ligh && ligh->data.flags.any(RE::TES_LIGHT_FLAGS::kSpotlight, RE::TES_LIGHT_FLAGS::kSpotShadow, RE::TES_LIGHT_FLAGS::kHemiShadow)) {
+                    continue;
+                }
 
                 Candidate c;
                 c.light = RE::NiPointer<RE::NiPointLight>(pt);
@@ -152,23 +154,33 @@ namespace {
         }
     }
 
+    // late lights attach before their ref has userdata set, so use the ref/root we already have
+    void AttachUnmergedWithRef(RE::TESObjectREFR* ref, RE::NiNode* root, RE::NiPointLight* light, const LightConfig& cfg)
+    {
+        if (!ref || !light) return;
+
+        LightManager::PendingMerge p;
+        p.refA = ref->GetHandle();
+        p.refARoot = root;
+        p.light = RE::NiPointer<RE::NiPointLight>(light);
+        p.winningConfig = cfg;
+        p.refALightName = cfg.menuName;
+        LightManager::finalizeMerge(p, {});
+    }
+
     void ResolveCluster(std::vector<Candidate>& cands, const std::vector<size_t>& cluster, RE::ShadowSceneNode* ssNode, bool& removedForeign)
     {
-        // pick the survivor. prefer a light ReLight owns (we can move it and scale it),
-        // the largest radius config wins. otherwise keep the brightest foreign light in place.
-        size_t survivor = cluster.front();
-        bool haveOwned = false;
+        // shadow always beats non shadow, then relight owned beats foreign, then the largest
+        // owned radius or the brightest foreign light wins
+        auto isBetter = [](const Candidate& a, const Candidate& b) {
+            if (a.shadow != b.shadow) return a.shadow;
+            if (a.owned != b.owned) return a.owned;
+            if (a.owned) return a.cfg.radius > b.cfg.radius;
+            return a.light->fade > b.light->fade;
+        };
 
-        for (auto idx : cluster) {
-            const auto& c = cands[idx];
-            if (c.owned) {
-                if (!haveOwned || c.cfg.radius > cands[survivor].cfg.radius) survivor = idx;
-                haveOwned = true;
-            }
-            else if (!haveOwned && c.light->fade > cands[survivor].light->fade) {
-                survivor = idx;
-            }
-        }
+        size_t survivor = cluster.front();
+        for (auto idx : cluster) if (isBetter(cands[idx], cands[survivor])) survivor = idx;
 
         std::vector<RE::NiPoint3> others;
         for (auto idx : cluster) {
@@ -189,10 +201,18 @@ namespace {
         auto& s = cands[survivor];
 
         if (s.owned) {
-            // finalizeMerge moves the light to the geometric median of all members, scales fade
+            // boost the survivor radius to the largest owned member's radius, on a copy so
+            // the stored config is never modified
+            LightConfig winningCfg = s.cfg;
+            for (auto idx : cluster) {
+                const auto& c = cands[idx];
+                if (c.owned && c.cfg.radius > winningCfg.radius) winningCfg.radius = c.cfg.radius;
+            }
+
+            // finalizeMerge centers the light between the farthest-apart members, scales fade
             // and radius by member count and adds it to the ShadowSceneNode
             LightManager::PendingMerge p;
-            if (FillPendingForSurvivor(p, s.light, s.cfg)) {
+            if (FillPendingForSurvivor(p, s.light, winningCfg)) {
                 LightManager::finalizeMerge(p, others);
             }
         }
@@ -203,7 +223,7 @@ namespace {
             cluster.size(), s.light->name.c_str(), s.owned ? "relight" : "foreign");
     }
 
-    void MergeLights(std::vector<DeferredLight>&& deferred, RE::TESObjectCELL* cell, bool includeForeign)
+    void MergeLights(std::vector<DeferredLight>&& deferred, RE::TESObjectCELL* cell)
     {
         std::vector<Candidate> cands;
         cands.reserve(deferred.size());
@@ -224,7 +244,7 @@ namespace {
 
         if (cands.empty()) return;
 
-        if (includeForeign) GatherForeignLights(cell, cands);
+        GatherForeignLights(cell, cands);
 
         auto* world = cell ? cell->GetbhkWorld() : nullptr;
         auto* ssNode = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
@@ -244,9 +264,6 @@ namespace {
                 if (used[j]) continue;
                 const auto& other = cands[j];
 
-                // shadow lights only merge with shadow lights, keeps the shadow budget sane
-                if (seed.shadow != other.shadow) continue;
-
                 // compare against the seed only so A~B~C chains cant drift in color
                 if (!ColorsMatch(seed.color, other.color)) continue;
 
@@ -254,7 +271,7 @@ namespace {
 
                 const float maxDist = increased
                     ? globals::lightMergeSeekingDistance
-                    : (seed.shadow ? globals::shadowLightMergeDistance : globals::lightMergeDistance);
+                    : ((seed.shadow || other.shadow) ? globals::shadowLightMergeDistance : globals::lightMergeDistance);
 
                 const float maxZ = increased ? globals::fMaxZDiffToMergeIncreased : globals::fMaxZDiffToMerge;
 
@@ -307,26 +324,37 @@ namespace LightMerger {
 
         // fill in color now so clustering can compare diffuse values directly
         LightData::setNiPointLightDataFromCfg(light, cfg, ref->GetScale());
+        if (LightData::IsSpotOrHemiLight(cfg)) {
+            AttachUnmergedWithRef(ref, root, light, cfg);
+            return;
+        }
         // no "RL" name until finalizeMerge: reinitializeLightsWithinRange re adds any RL light it
         // finds on a mesh, which would add parked lights early and survivors twice
 
         if (!cell) {
-            AttachUnmerged(RE::NiPointer<RE::NiPointLight>(light), cfg);
+            AttachUnmergedWithRef(ref, root, light, cfg);
             return;
         }
 
         const auto cellID = cell->GetFormID();
         const auto now = Clock::now();
 
-        std::scoped_lock lock(g_mutex);
+        {
+            std::scoped_lock lock(g_mutex);
 
-        // a cell that is loading again (not attached yet) must wait for its event again
-        if (!cell->IsAttached()) g_firedCells.erase(cellID);
+            // a cell that is loading again (not attached yet) must wait for its event again
+            if (!cell->IsAttached()) g_firedCells.erase(cellID);
 
-        auto& bucket = g_deferred[cellID];
-        if (bucket.lights.empty()) bucket.firstQueued = now;
-        bucket.lastQueued = now;
-        bucket.lights.push_back({ RE::NiPointer<RE::NiPointLight>(light), cfg });
+            if (!g_firedCells.contains(cellID)) {
+                auto& bucket = g_deferred[cellID];
+                if (bucket.lights.empty()) bucket.firstQueued = now;
+                bucket.lights.push_back({ RE::NiPointer<RE::NiPointLight>(light), cfg });
+                return;
+            }
+        }
+
+        // cell already merged: lights that pop in afterwards just attach unmerged
+        AttachUnmergedWithRef(ref, root, light, cfg);
     }
 
     void MergeCell(RE::TESObjectCELL* cell)
@@ -342,7 +370,7 @@ namespace LightMerger {
 
         logger::debug("[LightMerge] cell {:08X} loaded, {} relight lights to place", cell->GetFormID(), lights.size());
 
-        MergeLights(std::move(lights), cell, true);
+        MergeLights(std::move(lights), cell);
     }
 
     void ProcessLate(float delta)
@@ -354,12 +382,7 @@ namespace LightMerger {
 
         const auto now = Clock::now();
 
-        struct Work {
-            RE::FormID cellID;
-            std::vector<DeferredLight> lights;
-            bool merge;
-        };
-        std::vector<Work> work;
+        std::vector<std::vector<DeferredLight>> work;
 
         {
             std::scoped_lock lock(g_mutex);
@@ -368,19 +391,11 @@ namespace LightMerger {
                 const auto cellID = it->first;
                 auto& bucket = it->second;
 
-                const bool fired = g_firedCells.contains(cellID);
-
-                if (fired && now - bucket.lastQueued >= kLateQuietPeriod) {
-                    work.push_back({ cellID, std::move(bucket.lights), true });
-                    it = g_deferred.erase(it);
-                    continue;
-                }
-
-                // safety net, event never came for this cell. dont leave lights dark forever
-                if (!fired && now - bucket.firstQueued >= kFallbackTimeout) {
+                // safety net, event never came for this cell. don't leave lights dark forever
+                if (!g_firedCells.contains(cellID) && now - bucket.firstQueued >= kFallbackTimeout) {
                     logger::warn("[LightMerge] cell {:08X} never reported loaded, attaching {} lights unmerged",
                         cellID, bucket.lights.size());
-                    work.push_back({ cellID, std::move(bucket.lights), false });
+                    work.push_back(std::move(bucket.lights));
                     it = g_deferred.erase(it);
                     continue;
                 }
@@ -389,16 +404,8 @@ namespace LightMerger {
             }
         }
 
-        for (auto& w : work) {
-            if (w.merge) {
-                auto* cell = RE::TESForm::LookupByID<RE::TESObjectCELL>(w.cellID);
-                // late lights only merge among themselves, foreign lights in this cell were
-                // already handled when the cell fired
-                MergeLights(std::move(w.lights), cell, false);
-            }
-            else {
-                for (auto& d : w.lights) AttachUnmerged(d.light, d.cfg);
-            }
+        for (auto& lights : work) {
+            for (auto& d : lights) AttachUnmerged(d.light, d.cfg);
         }
     }
 
